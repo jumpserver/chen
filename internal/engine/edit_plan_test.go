@@ -11,7 +11,7 @@ import (
 // a single table with a one-column primary key (column 0).
 func queryResultFixture(mode string) (*Result, *editResolved) {
 	columns := []sqlservice.EditColumn{
-		{Name: "id", DataType: "INT", Supported: true, PrimaryKey: true},
+		{Name: "id", DataType: "INT", Supported: true, PrimaryKey: true, Identity: true},
 		{Name: "name", DataType: "VARCHAR", Supported: true, Nullable: true},
 	}
 	r := &Result{
@@ -20,7 +20,10 @@ func queryResultFixture(mode string) (*Result, *editResolved) {
 		rowRefs:  []string{"r1", "r2"},
 	}
 	x := &editResolved{
-		view:    editMetadataView{Mode: mode},
+		view: editMetadataView{Mode: mode, Columns: []editColumnView{
+			{Index: 0, Name: "id", PrimaryKey: true},
+			{Index: 1, Name: "name", Nullable: true, Editable: true, Insertable: true},
+		}},
 		table:   sqlservice.EditTable{Table: "items", Columns: columns, PrimaryKey: []string{"id"}},
 		columns: columns,
 		pk:      0,
@@ -44,12 +47,22 @@ func TestBuildEditPlanDeletesFromQueryResult(t *testing.T) {
 	}
 }
 
-func TestBuildEditPlanRejectsInsertIntoQueryResult(t *testing.T) {
-	r, x := queryResultFixture("query")
+func TestBuildEditPlanInsertIntoQueryResult(t *testing.T) {
 	name := "c"
 	req := editPreviewRequest{Changes: []editChange{{Op: "insert", Values: map[string]*string{"1": &name}}}}
+
+	r, x := queryResultFixture("query")
 	if _, err := buildEditPlan("mysql", "console_1", r, x, req); err == nil {
-		t.Fatal("insert into a query result was accepted")
+		t.Fatal("insert into a query result without every table column was accepted")
+	}
+
+	x.complete = true // SELECT * of the table
+	p, err := buildEditPlan("mysql", "console_1", r, x, req)
+	if err != nil {
+		t.Fatalf("insert into a complete query result: %v", err)
+	}
+	if p.inserts != 1 || p.commands[0].sql != "INSERT INTO `items` (`name`) VALUES (?)" {
+		t.Fatalf("inserts = %d, sql = %q", p.inserts, p.commands[0].sql)
 	}
 }
 

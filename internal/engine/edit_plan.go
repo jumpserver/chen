@@ -46,9 +46,9 @@ func buildEditPlan(dialect, cid string, r *Result, x *editResolved, req editPrev
 			return nil, errors.New("Unknown row operation")
 		}
 		// Deleting needs only the proven primary key, like an update; adding a
-		// row needs every table column, which only a table browse result has.
-		if change.Op == "insert" && x.view.Mode != "table" {
-			return nil, errors.New("Only table browse results support adding rows")
+		// row needs every table column (a table browse or a SELECT * result).
+		if change.Op == "insert" && x.view.Mode != "table" && !x.complete {
+			return nil, errors.New("Adding rows needs every column of the table in the result")
 		}
 		if req.Source == "csv" && change.Op != "insert" {
 			return nil, errors.New("CSV import only appends new rows")
