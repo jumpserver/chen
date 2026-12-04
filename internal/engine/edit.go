@@ -56,6 +56,9 @@ type editResolved struct {
 	table   sqlservice.EditTable
 	columns []sqlservice.EditColumn
 	pk      int
+	// complete: every table column occurs exactly once in the result, so a
+	// new row can be written from it (always true for a table browse).
+	complete bool
 }
 type editChange struct {
 	Op     string             `json:"op"`
@@ -240,7 +243,7 @@ func (v *Server) resolveResultSource(ctx context.Context, s *session, c *console
 		x.columns = append(x.columns, *field)
 		cv := editColumnView{Index: i, Name: r.Columns[i].Name, DataType: field.DataType, Nullable: field.Nullable, PrimaryKey: field.PrimaryKey, Generated: field.Generated || field.Identity, HasDefault: field.HasDefault, DefaultValue: field.Default}
 		cv.Editable = field.Supported && !field.PrimaryKey && !cv.Generated
-		cv.Insertable = mode == "table" && field.Supported && !cv.Generated
+		cv.Insertable = field.Supported && !cv.Generated
 		switch {
 		case field.PrimaryKey:
 			cv.Reason = "Primary keys cannot be changed"
@@ -252,6 +255,17 @@ func (v *Server) resolveResultSource(ctx context.Context, s *session, c *console
 		x.view.Columns[i] = cv
 		if len(table.PrimaryKey) == 1 && field.Name == table.PrimaryKey[0] {
 			x.pk = i
+		}
+	}
+	// A query result may add rows only when it carries the whole table, as
+	// SELECT * does: the required-column check below sees every column.
+	x.complete = len(sourceCounts) == len(table.Columns)
+	for _, n := range sourceCounts { // keys are table column names
+		x.complete = x.complete && n == 1
+	}
+	if !x.complete && mode != "table" {
+		for i := range x.view.Columns {
+			x.view.Columns[i].Insertable = false
 		}
 	}
 	ambiguousPrimaryKey := false
