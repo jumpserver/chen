@@ -11,11 +11,14 @@ import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class OracleConnectionManager extends BaseConnectionManager {
 
     private static final String sidTemplate = "jdbc:oracle:thin:@${host}:${port}:${db}?oracle.jdbc.timezoneAsRegion=false&useUnicode=true&characterEncoding=UTF-8&oracle.jdbc.J2EE13Compliant=true";
     private static final String serviceTemplate = "jdbc:oracle:thin:@//${host}:${port}/${db}?oracle.jdbc.timezoneAsRegion=false&useUnicode=true&characterEncoding=UTF-8&oracle.jdbc.J2EE13Compliant=true";
+    private static final long PING_TIMEOUT_SECONDS = 20;
     private String jdbcUrl;
 
     public OracleConnectionManager(DBConnectInfo connectInfo, Datasource datasource) {
@@ -38,6 +41,9 @@ public class OracleConnectionManager extends BaseConnectionManager {
         if (this.getConnectInfo().getOptions().containsKey("internal_logon")) {
             props.setProperty("internal_logon", this.getConnectInfo().getOptions().get("internal_logon").toString());
         }
+        // Bound the path that can hang inside ojdbc Driver.connect().
+        props.setProperty("oracle.net.CONNECT_TIMEOUT", "10000");
+        props.setProperty("oracle.jdbc.ReadTimeout", "15000");
 
         var pool = Executors.newFixedThreadPool(2);
 
@@ -51,19 +57,34 @@ public class OracleConnectionManager extends BaseConnectionManager {
 
         CompletableFuture<Void> combinedFuture = CompletableFuture.allOf(f1, f2);
         try {
-            combinedFuture.get(); // 等待所有Future完成
-            // 判断哪个Future成功完成，并设置jdbcUrl
-            var sidAttempt = f1.get();
-            var serviceNameAttempt = f2.get();
+            try {
+                combinedFuture.get(PING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                f1.cancel(true);
+                f2.cancel(true);
+            }
+
+            var sidAttempt = completedAttempt(f1, "SID");
+            var serviceNameAttempt = completedAttempt(f2, "ServiceName");
             this.jdbcUrl = sidAttempt.jdbcUrl() != null ? sidAttempt.jdbcUrl() : serviceNameAttempt.jdbcUrl();
             if (this.jdbcUrl == null) {
                 throw connectionFailed(sidAttempt.error(), serviceNameAttempt.error());
             }
-        } catch (InterruptedException | ExecutionException e) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Error occurred while pinging database", e);
+        } catch (ExecutionException e) {
             throw new RuntimeException("Error occurred while pinging database", e);
         } finally {
-            pool.shutdown(); // 不要忘记关闭线程池
+            pool.shutdownNow();
         }
+    }
+
+    private static ConnectionAttempt completedAttempt(CompletableFuture<ConnectionAttempt> future, String name) {
+        if (!future.isDone() || future.isCancelled() || future.isCompletedExceptionally()) {
+            return new ConnectionAttempt(null, new SQLException(name + " probe timed out"));
+        }
+        return future.getNow(new ConnectionAttempt(null, new SQLException(name + " probe returned empty")));
     }
 
     private ConnectionAttempt attemptConnection(String jdbcUrl, Properties props) {
