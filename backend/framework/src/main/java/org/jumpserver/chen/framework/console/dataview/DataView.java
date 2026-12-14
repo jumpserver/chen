@@ -2,6 +2,7 @@ package org.jumpserver.chen.framework.console.dataview;
 
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import org.apache.commons.lang3.StringUtils;
 import org.jumpserver.chen.framework.console.action.DataViewAction;
 import org.jumpserver.chen.framework.console.component.Logger;
 import org.jumpserver.chen.framework.console.dataview.export.DataExport;
@@ -19,6 +20,7 @@ import org.jumpserver.chen.framework.ws.io.PacketIO;
 import java.io.File;
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -120,25 +122,38 @@ public class DataView extends SQLResult {
 
     private void fullDataViewData(DataViewData viewData, SQLQueryResult result) {
 
-        viewData.setFields(result.getFields());
+        var fields = result.getFields();
+        viewData.setFields(fields);
 
-        Map<String, Integer> fieldNumMap = new HashMap<>();
-
-        viewData.getFields().forEach(field -> {
-            if (fieldNumMap.containsKey(field.getName())) {
-                var fieldName = field.getName();
-                var num = fieldNumMap.get(field.getName());
-                field.setName(field.getName() + "(" + num + ")");
-                fieldNumMap.put(field.getName(), fieldNumMap.get(fieldName) + 1);
-            } else {
-                fieldNumMap.put(field.getName(), 1);
+        // Reserve explicit aliases before generating keys for unnamed and duplicate columns.
+        var names = new HashSet<String>();
+        fields.forEach(field -> names.add(field.getName()));
+        Map<String, Integer> nextSuffix = new HashMap<>();
+        for (int i = 0; i < fields.size(); i++) {
+            var field = fields.get(i);
+            var name = field.getName();
+            boolean unnamed = StringUtils.isBlank(name);
+            if (unnamed) {
+                name = "Column" + (i + 1);
+            } else if (nextSuffix.putIfAbsent(name, 1) == null) {
+                continue;
             }
-        });
+
+            var candidate = name;
+            int suffix = nextSuffix.getOrDefault(name, 1);
+            while (!names.add(candidate)) {
+                candidate = name + "(" + suffix++ + ")";
+            }
+            field.setName(candidate);
+            if (!unnamed) {
+                nextSuffix.put(name, suffix);
+            }
+        }
 
         for (List<Object> row : result.getData()) {
             Map<String, Object> map = new HashMap<>();
             for (int i = 0; i < row.size(); i++) {
-                map.put(viewData.getFields().get(i).getName(), row.get(i));
+                map.put(fields.get(i).getName(), row.get(i));
             }
             viewData.getData().add(map);
         }
